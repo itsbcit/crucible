@@ -438,11 +438,11 @@ Rebuild steps only run when a cron **named `rebuild`** exists for the repo; a cr
 woodpecker-cli repo cron add --repo ORG/REPO --name rebuild --branch main --schedule '0 11 * * *'
 ```
 
-A scheduled rebuild publishes only when the image's content changed. `rake build` labels each image with `crucible.fingerprint`, a SHA-256 of the rendered Containerfile (without the `build_id` line) and the installed package list (apk, rpm or dpkg). Rebuild steps set `CRUCIBLE_SKIP_UNCHANGED=1`, and `rake push` then reads the label on each published non-build tag with `skopeo inspect` (no pull) and skips the image when every one matches. Without this, every run moved every tag to a new digest even when nothing changed, because each build stamps a new `build_id`.
+A scheduled rebuild publishes only when the image's content changed. `rake build` labels each image with `crucible.fingerprint`, a SHA-256 of the rendered Containerfile (without the `build_id` line), the digest of each base image it builds `FROM`, and the installed package list (apk, rpm or dpkg). The base digests catch upstream rebuilds that no package manager sees, such as Docker Hub's `tomcat` and `eclipse-temurin` images, which unpack the JDK and Tomcat from tarballs. Rebuild steps set `CRUCIBLE_SKIP_UNCHANGED=1`, and `rake push` then reads the label on each published non-build tag with `skopeo inspect` (no pull) and skips the image when every one matches. Without this, every run moved every tag to a new digest even when nothing changed, because each build stamps a new `build_id`.
 
-When a rebuild does push, it gets a new build ID, so its `b<id>` tag is new, and the floating tags (`latest`, the version tag, and a `git_sha` tag) move to the rebuilt image. Tag-triggered publishes always push. Anything that cannot be compared counts as changed and is pushed: an image with no shell or package manager (no fingerprint), no `skopeo` in the CI image, or a tag not yet published or published without the label.
+When a rebuild does push, it gets a new build ID, so its `b<id>` tag is new, and the floating tags (`latest`, the version tag, and a `git_sha` tag) move to the rebuilt image. Tag-triggered publishes always push. Anything that cannot be compared counts as changed and is pushed: an image with no shell or package manager, or a base image that cannot be resolved (e.g. `FROM $ARG`) (no fingerprint), no `skopeo` in the CI image, or a tag not yet published or published without the label.
 
-Not covered by the fingerprint: content that no package manager tracks, such as a binary compiled in a builder stage from a pinned source version, changes only when its Containerfile line does.
+Not covered by the fingerprint: content that no package manager tracks and that does not come from a base image, such as a file fetched with `ADD <url>` or a binary compiled in a builder stage from a pinned source version, changes only when its Containerfile line does.
 
 ### depends_on
 

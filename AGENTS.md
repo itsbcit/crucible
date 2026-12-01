@@ -195,11 +195,12 @@ Keep these properties when editing `lib/tasks/woodpecker.rake`:
 ## Unchanged rebuilds are not republished
 
 `lib/fingerprint.rb`: `rake build` labels each image `crucible.fingerprint`
-(rendered Containerfile minus `build_id`, plus the package list), and `rake
-push` with `CRUCIBLE_SKIP_UNCHANGED` skips an image whose label matches every
-published non-build tag (read with `skopeo inspect`, which woodpecker-crucible
-ships). Keep every failure mode on the push side: no fingerprint, no skopeo, a
-missing tag or a missing label must all push, never skip.
+(rendered Containerfile minus `build_id`, the digest of every `FROM` base
+image, and the package list), and `rake push` with `CRUCIBLE_SKIP_UNCHANGED`
+skips an image whose label matches every published non-build tag (read with
+`skopeo inspect`, which woodpecker-crucible ships). Keep every failure mode
+on the push side: no fingerprint, no skopeo, a missing tag or a missing label
+must all push, never skip.
 
 Before v1.7.0 every daily rebuild republished, moving all tags to a new digest
 with nothing changed. That broke downstream "did the image change?" checks
@@ -207,6 +208,16 @@ with nothing changed. That broke downstream "did the image change?" checks
 daily) and cycled `b<id>` tags out of Harbor's keep-the-last-30 retention in
 about a week. Labelling repeats the build with `--label`; every layer is
 cached, so it costs seconds.
+
+Base image digests were added in v1.11.0. Docker Hub's `tomcat` and
+`eclipse-temurin` images unpack the JDK and Tomcat from tarballs that no
+package manager lists, so an upstream re-release of `tomcat:9.0.124-jdk17`
+with a patched JDK and no dpkg change matched the published fingerprint and
+was never pushed. `base_image_refs` skips `scratch` and earlier `AS` stages;
+a base it cannot resolve (an ARG ref, or not in local storage) means no
+fingerprint, so the image always pushes. Adding a component changes every
+fingerprint, so the first scheduled rebuild after a consumer upgrades
+republishes each image once.
 
 ## metadata-defaults.yaml holds vendored tool versions
 

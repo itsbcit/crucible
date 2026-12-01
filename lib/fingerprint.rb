@@ -13,9 +13,15 @@ require 'shellwords'
 # b<id> tags under Harbor's keep-the-last-30 retention.
 #
 # The fingerprint covers the rendered Containerfile without its build_id line
-# (so a CMD or ENV change counts) and the image's installed package list. It is
-# stored as an image label at build time; rake push compares it with the label
-# on each published tag.
+# (so a CMD or ENV change counts), the digest of every base image it builds
+# FROM, and the image's installed package list. It is stored as an image label
+# at build time; rake push compares it with the label on each published tag.
+#
+# The base digests catch upstream rebuilds that no package manager sees. Docker
+# Hub's tomcat and eclipse-temurin images unpack the JDK and Tomcat from
+# tarballs, so a re-release of tomcat:9.0.124-jdk17 with a patched JDK and no
+# dpkg changes left the fingerprint unchanged, and the rebuild with the fixed
+# JDK was never published.
 
 FINGERPRINT_LABEL = 'crucible.fingerprint'
 
@@ -31,10 +37,57 @@ def image_fingerprint(image)
   return nil if image.image_id.nil? || !File.exist?(image.dockerfile)
 
   containerfile = File.readlines(image.dockerfile).reject { |line| line.include?('build_id') }.join
+
+  bases = []
+  base_image_refs(containerfile).each do |ref|
+    digest = ref.include?('$') ? nil : base_image_digest(ref)
+    if digest.nil?
+      puts "Cannot resolve base image #{ref}: no fingerprint, it will always be pushed.".yellow
+      return nil
+    end
+    puts "Base image: #{ref}@#{digest}"
+    bases << "#{ref}@#{digest}\n"
+  end
+
   packages = `podman run --rm --entrypoint sh #{image.image_id} -c #{Shellwords.escape(PACKAGE_LIST_COMMAND)} 2>/dev/null`
   return nil unless $?.success? && !packages.strip.empty?
 
-  Digest::SHA256.hexdigest(containerfile + packages.lines.sort.join)
+  Digest::SHA256.hexdigest(containerfile + bases.join + packages.lines.sort.join)
+end
+
+# The external images a Containerfile builds FROM, in order, without
+# duplicates. Skips "scratch" and earlier build stages named with AS. A ref
+# using an ARG ("$VAR") is returned as written; it cannot be resolved here.
+def base_image_refs(containerfile)
+  stages = []
+  refs = []
+  containerfile.each_line do |line|
+    words = line.strip.split
+    next unless words.first&.casecmp?('FROM')
+
+    args = words.drop(1).reject { |word| word.start_with?('--') }
+    ref = args.first
+    next if ref.nil?
+
+    as_index = args.index { |word| word.casecmp?('AS') }
+    stage = as_index ? args[as_index + 1] : nil
+    unless ref.casecmp?('scratch') || stages.any? { |name| name.casecmp?(ref) } || refs.include?(ref)
+      refs << ref
+    end
+    stages << stage if stage
+  end
+  refs
+end
+
+# Digest of a base image in local storage (the build has just pulled it), or
+# its image ID when it has no digest (built locally, never pushed); nil when
+# it is not there.
+def base_image_digest(ref)
+  out = `podman image inspect --format '{{.Digest}} {{.Id}}' #{Shellwords.escape(ref)} 2>/dev/null`.strip
+  return nil unless $?.success? && !out.empty?
+
+  digest, id = out.split
+  digest.nil? || digest.empty? || digest == '<none>' ? id : digest
 end
 
 # Fingerprint label on a local image, or nil.
